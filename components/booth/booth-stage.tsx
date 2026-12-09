@@ -6,6 +6,8 @@ import type { Slot, SlotLayout } from "@/lib/room/room-state";
 import { SCENE_HEIGHT, SCENE_WIDTH } from "@/lib/scene/compositor";
 import { PanelLabel } from "./panel-label";
 
+export type StageStatus = "loading" | "failed" | { kind: "loading" | "failed"; text: string } | null;
+
 interface Drag {
   pointerId: number;
   slot: Slot;
@@ -45,9 +47,14 @@ export function BoothStage({
   selectedSlot: Slot;
   onSelectSlot: (slot: Slot) => void;
   onMove: (slot: Slot, layout: Partial<SlotLayout>) => void;
-  status: "loading" | "failed" | null;
+  /** A short status pill; strings use the default background-removal copy. */
+  status: StageStatus;
   overlay?: ReactNode;
 }) {
+  const pill =
+    typeof status === "string"
+      ? { kind: status, text: status === "loading" ? "Preparing background magic…" : "Showing original camera" }
+      : status;
   const drag = useRef<Drag | null>(null);
 
   function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
@@ -127,22 +134,17 @@ export function BoothStage({
         </span>
       )}
 
-      {status && (
+      {pill && (
         <span
           className="absolute bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-paper/90 px-3 py-1.5 text-[11px] font-medium text-ink-soft shadow-soft"
           role="status"
         >
-          {status === "loading" ? (
-            <>
-              <LoaderCircle className="size-3.5 animate-spin text-cherry" aria-hidden />
-              Preparing background magic…
-            </>
+          {pill.kind === "loading" ? (
+            <LoaderCircle className="size-3.5 animate-spin text-cherry" aria-hidden />
           ) : (
-            <>
-              <TriangleAlert className="size-3.5 text-cherry" aria-hidden />
-              Showing original camera
-            </>
+            <TriangleAlert className="size-3.5 text-cherry" aria-hidden />
           )}
+          {pill.text}
         </span>
       )}
 

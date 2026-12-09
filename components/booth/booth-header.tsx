@@ -27,8 +27,8 @@ export function BoothHeader({
     "grid size-10 place-items-center rounded-full text-ink-soft ring-1 ring-ink/10 bg-paper/70 transition-colors hover:text-cherry hover:ring-cherry/30";
 
   return (
-    <header className="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 pt-5 sm:px-6">
-      <Logo back />
+    <header className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-3 px-4 pt-5 sm:px-6">
+      <Logo back compact />
 
       {status ?? (
       <ol className="hidden items-center gap-2 text-xs font-semibold tracking-wider uppercase sm:flex" aria-label="Progress">
@@ -48,7 +48,7 @@ export function BoothHeader({
       </ol>
       )}
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {extra}
         {onToggleMirror && (
           <button

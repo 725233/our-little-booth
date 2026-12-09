@@ -90,8 +90,8 @@ function paintCutout(canvas: HTMLCanvasElement, text: PlaceholderText) {
 
 /**
  * A clearly labelled stand-in for a participant who isn't on camera: the
- * partner before they join, or anyone whose camera is off. Labelled in both
- * the live preview and captured photos. Rendered lazily once fonts are ready.
+ * partner before they join, or anyone whose camera is off. Live preview only:
+ * photos leave the slot empty. Rendered lazily once fonts are ready.
  */
 export class PlaceholderFeed implements ParticipantFeed {
   private frame: HTMLCanvasElement | null = null;
@@ -124,7 +124,7 @@ export class PlaceholderFeed implements ParticipantFeed {
   }
 
   layer(): ParticipantLayer | null {
-    return this.frame ? { frame: this.frame, cutout: this.cutout } : null;
+    return this.frame ? { frame: this.frame, cutout: this.cutout, placeholder: true } : null;
   }
 
   dispose(): void {

@@ -13,9 +13,10 @@ import {
 } from "react";
 import { BackgroundPicker } from "@/components/booth/background-picker";
 import { BoothHeader } from "@/components/booth/booth-header";
-import { BoothStage } from "@/components/booth/booth-stage";
+import { BoothStage, type StageStatus } from "@/components/booth/booth-stage";
 import { CameraPrompt } from "@/components/booth/camera-prompt";
 import { CountdownOverlay } from "@/components/booth/countdown-overlay";
+import { EffectsButton, EffectsPanel } from "@/components/booth/effects-panel";
 import { PositionControls } from "@/components/booth/position-controls";
 import { ShotTray } from "@/components/booth/shot-tray";
 import { PageTransition } from "@/components/page-transition";
@@ -25,19 +26,21 @@ import { Button } from "@/components/ui/button";
 import { useBoothScene } from "@/hooks/useBoothScene";
 import { useCamera } from "@/hooks/useCamera";
 import { useCustomBackgrounds } from "@/hooks/useCustomBackgrounds";
+import { useFaceEffects } from "@/hooks/useFaceEffects";
 import { useRoomConnection } from "@/hooks/useRoomConnection";
 import { useRoomState } from "@/hooks/useRoomState";
 import { useSegmenter } from "@/hooks/useSegmenter";
 import { useShotSequence } from "@/hooks/useShotSequence";
 import { SHOT_COUNT } from "@/lib/booth/config";
 import { playShutter, playTick, unlockAudio } from "@/lib/booth/sound";
+import { describeItems, hasActiveEffect, loadingCopy, NO_EFFECT } from "@/lib/effects/catalog";
 import { loadCanvasFonts } from "@/lib/canvas";
 import { canvasToBlob, decodeToCanvas, encodeLayer, encodeShot } from "@/lib/room/image-codec";
 import type { BlobMeta, PeerMessage, SharedSession } from "@/lib/room/protocol";
-import type { RoomChannel, Slot, SlotLayout } from "@/lib/room/room-state";
-import type { RoomConnection } from "@/lib/rtc/room-connection";
+import { createRoomChannel } from "@/lib/room/room-channel";
+import { normalizeRoomState, type Slot } from "@/lib/room/room-state";
 import type { BackgroundSelection } from "@/lib/scene/backgrounds";
-import { type CapturedLayer, composeShot, resolveBackground, snapshotScene } from "@/lib/scene/compositor";
+import { type CapturedLayer, composeShot, resolveBackground, sanitizeContent } from "@/lib/scene/compositor";
 import type { ParticipantFeed } from "@/lib/scene/feeds";
 import { VideoFeed } from "@/lib/scene/video-feed";
 import { applyFilter, getFilter } from "@/lib/strip/filters";
@@ -73,34 +76,6 @@ interface ShotCapture {
   done: boolean;
 }
 
-/** Room actions over the connection; layout drags are coalesced to ~20/s. */
-function createRoomChannel(connection: RoomConnection): RoomChannel {
-  const pending = new Map<Slot, Partial<SlotLayout>>();
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const flush = () => {
-    timer = null;
-    for (const [slot, layout] of pending) {
-      connection.send({ t: "room-action", action: { type: "set-layout", slot, layout } });
-    }
-    pending.clear();
-  };
-  return {
-    send(action) {
-      if (action.type === "set-layout") {
-        pending.set(action.slot, { ...pending.get(action.slot), ...action.layout });
-        timer ??= setTimeout(flush, 50);
-        return;
-      }
-      connection.send({ t: "room-action", action });
-    },
-    subscribe(listener) {
-      return connection.onMessage((m) => {
-        if (m.t === "room-action" && m.action.type !== "replace") listener(m.action);
-      });
-    },
-  };
-}
-
 function isCoarse(): boolean {
   return typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
 }
@@ -121,7 +96,7 @@ export function RoomBooth({
   const partnerSlot: Slot = slot === "left" ? "right" : "left";
   const camera = useCamera({ audio: true, lightweight: true });
   const { connection, snapshot } = useRoomConnection({ roomId, userId, slot, isAuthority });
-  const roomChannel = useMemo(() => createRoomChannel(connection), [connection]);
+  const roomChannel = useMemo(() => createRoomChannel(connection, slot), [connection, slot]);
   const [room, dispatch, replaceRoom] = useRoomState(roomChannel);
   const custom = useCustomBackgrounds();
   const sceneRef = useRef<HTMLCanvasElement>(null);
@@ -138,6 +113,7 @@ export function RoomBooth({
   const [consentFor, setConsentFor] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
   const [fallbackUsed, setFallbackUsed] = useState(false);
+  const [effectsOpen, setEffectsOpen] = useState(false);
 
   const sessionRef = useRef<SharedSession | null>(null);
   const captures = useRef(new Map<number, ShotCapture>());
@@ -191,6 +167,25 @@ export function RoomBooth({
   const effectsAvailable = segmentation.status !== "failed";
   const background = effectsAvailable ? room.background : ORIGINAL;
 
+  // AR effects: each device renders both people's looks on its own canvas
+  // (never baked into the WebRTC video), so they survive background removal.
+  const myEffect = room.effects[slot];
+  const partnerEffect = room.effects[partnerSlot];
+  const anyEffect = hasActiveEffect(myEffect) || hasActiveEffect(partnerEffect);
+  const faceEffects = useFaceEffects(phase === "shoot" && anyEffect);
+
+  // If effects can't run here, take ours off so your person never sees a
+  // look that your own photos wouldn't have.
+  const dropOwnEffect = useEffectEvent(() => {
+    if (!hasActiveEffect(room.effects[slot])) return;
+    dispatch({ type: "set-effect", slot, effect: NO_EFFECT });
+  });
+  useEffect(() => {
+    if (faceEffects.status !== "failed") return;
+    const timer = setTimeout(dropOwnEffect, 0);
+    return () => clearTimeout(timer);
+  }, [faceEffects.status]);
+
   const createFeeds = useCallback((): Record<Slot, ParticipantFeed> => {
     const local = new VideoFeed(camera.getVideo);
     // Remote video is segmented here too; keep it lighter on phones.
@@ -222,6 +217,8 @@ export function RoomBooth({
       segmenter: segmentation.segmenter,
       customBackgrounds: custom.images,
       sources: { [slot]: localSource, [partnerSlot]: partnerSource } as Record<Slot, typeof localSource>,
+      effects: room.effects,
+      effectsRuntime: faceEffects.runtime,
     },
   });
 
@@ -245,7 +242,7 @@ export function RoomBooth({
 
       const own = scene.captureLayer(slot);
       const remote = scene.captureLayer(partnerSlot);
-      const preview = sceneRef.current ? snapshotScene(sceneRef.current) : null;
+      const preview = scene.captureShot();
       setPreviews((prev) => prev.map((p, i) => (i === index ? preview : p)));
 
       const existing = captures.current.get(index);
@@ -264,7 +261,7 @@ export function RoomBooth({
       } else if (own) {
         // Send our own full-quality layer to the authority for compositing.
         void encodeLayer(own)
-          .then((blob) => connection.sendBlob({ kind: "layer", sessionId: session.id, index, cutout: own.cutout }, blob))
+          .then((blob) => connection.sendBlob({ kind: "layer", sessionId: session.id, index, cutout: own.cutout, content: own.content }, blob))
           .catch((error) => console.warn("[room] layer upload failed", error));
       }
       return true;
@@ -426,7 +423,7 @@ export function RoomBooth({
     switch (message.t) {
       case "room-sync":
         if (message.state.rev > room.rev || (message.state.rev === room.rev && !isAuthority)) {
-          replaceRoom(message.state);
+          replaceRoom(normalizeRoomState(message.state));
         }
         break;
       case "session-start":
@@ -465,7 +462,8 @@ export function RoomBooth({
       const session = sessionRef.current;
       if (!session || session.id !== meta.sessionId) return;
       if (meta.kind === "layer" && isAuthority) {
-        const layer: CapturedLayer = { canvas: await decodeToCanvas(blob), cutout: meta.cutout };
+        const canvas = await decodeToCanvas(blob);
+        const layer: CapturedLayer = { canvas, cutout: meta.cutout === true, content: sanitizeContent(meta.content, canvas) };
         const existing = captures.current.get(meta.index);
         if (existing?.done) return; // arrived too late; fallback already used
         captures.current.set(meta.index, {
@@ -595,8 +593,20 @@ export function RoomBooth({
   const editable = !sequence.running && phase === "shoot";
   const canBeReady = ready && connected && (isAuthority || snapshot.clockReady);
   const names = { [slot]: "You", [partnerSlot]: "Your person" } as Record<Slot, string>;
-  const stageStatus =
-    !wantsEffects || !ready ? null : segmentation.status === "loading" ? "loading" : !effectsAvailable ? "failed" : null;
+  const withLook = (s: Slot) => {
+    const effect = room.effects[s];
+    return effect.items.length > 0 ? `${names[s]} · ${describeItems(effect)}` : names[s];
+  };
+  const stageStatus: StageStatus =
+    ready && anyEffect && faceEffects.status === "loading"
+      ? { kind: "loading", text: loadingCopy(hasActiveEffect(myEffect) ? myEffect : partnerEffect) }
+      : !wantsEffects || !ready
+        ? null
+        : segmentation.status === "loading"
+          ? "loading"
+          : !effectsAvailable
+            ? "failed"
+            : null;
   const trayShots = shots.map((s, i) => s ?? previews[i]);
   const delivered = shots.filter(Boolean).length;
 
@@ -615,6 +625,13 @@ export function RoomBooth({
       status={<ConnectionPill status={snapshot.status} />}
       extra={
         <>
+          {phase === "shoot" && (
+            <EffectsButton
+              open={effectsOpen}
+              active={hasActiveEffect(myEffect)}
+              onClick={() => setEffectsOpen((o) => !o)}
+            />
+          )}
           <CallControls
             micOn={camera.micOn}
             micAvailable={camera.micAvailable}
@@ -701,7 +718,7 @@ export function RoomBooth({
                 canvasRef={sceneRef}
                 videoRef={camera.videoRef}
                 remoteVideoRef={remoteVideoRef}
-                labels={{ left: names.left, right: names.right }}
+                labels={{ left: withLook("left"), right: withLook("right") }}
                 layouts={room.layouts}
                 interactive={editable}
                 live={slot === "left" ? ready : Boolean(peer?.camera)}
@@ -734,6 +751,20 @@ export function RoomBooth({
                 }
               />
             </div>
+
+            {effectsOpen && (
+              <div className="mt-5 w-full">
+                <EffectsPanel
+                  value={myEffect}
+                  onChange={(effect) => dispatch({ type: "set-effect", slot, effect })}
+                  status={faceEffects.status}
+                  reason={faceEffects.reason}
+                  disabled={!editable}
+                  partner={partnerEffect}
+                  onClose={() => setEffectsOpen(false)}
+                />
+              </div>
+            )}
 
             <div className="animate-rise mt-5 grid w-full gap-5 rounded-3xl bg-paper/70 p-5 shadow-soft ring-1 ring-ink/5 [animation-delay:180ms] sm:p-6 md:grid-cols-[1.4fr_1fr] md:gap-8">
               <OptionGroup icon={Images} title="Backdrop · shared">

@@ -10,23 +10,25 @@ import { Button } from "@/components/ui/button";
 import { useBoothScene } from "@/hooks/useBoothScene";
 import { useCamera } from "@/hooks/useCamera";
 import { useCustomBackgrounds } from "@/hooks/useCustomBackgrounds";
+import { useFaceEffects } from "@/hooks/useFaceEffects";
 import { useRoomState } from "@/hooks/useRoomState";
 import { useSegmenter } from "@/hooks/useSegmenter";
 import { useShotSequence } from "@/hooks/useShotSequence";
 import { COUNTDOWN_SECONDS, SHOT_COUNT } from "@/lib/booth/config";
+import { describeItems, hasActiveEffect, loadingCopy } from "@/lib/effects/catalog";
 import { playShutter, playTick, unlockAudio } from "@/lib/booth/sound";
 import type { Slot, SlotLayout } from "@/lib/room/room-state";
 import type { BackgroundSelection } from "@/lib/scene/backgrounds";
-import { snapshotScene } from "@/lib/scene/compositor";
 import type { ParticipantFeed } from "@/lib/scene/feeds";
 import { PlaceholderFeed } from "@/lib/scene/placeholder-feed";
 import { VideoFeed } from "@/lib/scene/video-feed";
 import { formatStripDate } from "@/lib/strip/renderStrip";
 import { BackgroundPicker } from "./background-picker";
 import { BoothHeader } from "./booth-header";
-import { BoothStage } from "./booth-stage";
+import { BoothStage, type StageStatus } from "./booth-stage";
 import { CameraPrompt } from "./camera-prompt";
 import { CountdownOverlay } from "./countdown-overlay";
+import { EffectsButton, EffectsPanel } from "./effects-panel";
 import { PositionControls } from "./position-controls";
 import { ShotTray } from "./shot-tray";
 
@@ -50,12 +52,17 @@ export function BoothExperience() {
   const [mirror, setMirror] = useState(true);
   const [selectedSlot, setSelectedSlot] = useState<Slot>("left");
   const [notice, setNotice] = useState<string | null>(null);
+  const [effectsOpen, setEffectsOpen] = useState(false);
 
   // Only load the model while in the booth with a background that needs it.
   const wantsEffects = room.background.kind !== "original";
   const segmentation = useSegmenter(phase === "shoot" && wantsEffects);
   const effectsAvailable = segmentation.status !== "failed";
   const background = effectsAvailable ? room.background : ORIGINAL;
+
+  // AR effects: engines load only while an effect is worn.
+  const myEffect = room.effects.left;
+  const faceEffects = useFaceEffects(phase === "shoot" && hasActiveEffect(myEffect));
 
   // Solo: the partner slot always shows the labelled placeholder.
   const createFeeds = useCallback(
@@ -72,7 +79,7 @@ export function BoothExperience() {
     right: { ...room.layouts.right, mirror: false },
   };
 
-  useBoothScene({
+  const boothScene = useBoothScene({
     canvasRef: sceneRef,
     active: phase === "shoot",
     createFeeds,
@@ -85,6 +92,8 @@ export function BoothExperience() {
         left: { placeholder: null, force: false },
         right: { placeholder: SOLO_PARTNER, force: true },
       },
+      effects: room.effects,
+      effectsRuntime: faceEffects.runtime,
     },
   });
 
@@ -96,8 +105,9 @@ export function BoothExperience() {
         setNotice("Your camera stopped, so the session was paused. Turn it back on to try again.");
         return false;
       }
-      // The photo is exactly the composited scene you see, not the raw feed.
-      const shot = snapshotScene(scene);
+      // The photo is the composited scene you see (minus the partner placeholder).
+      const shot = boothScene.captureShot();
+      if (!shot) return false;
       setShots((prev) => prev.map((s, i) => (i === index ? shot : s)));
       setFlashKey((k) => k + 1);
       if (!muted) playShutter();
@@ -138,8 +148,16 @@ export function BoothExperience() {
     position && (position.kind === "countdown" || position.kind === "review") ? position.shot : null;
   const ready = camera.status === "ready";
   const editable = !sequence.running;
-  const stageStatus =
-    !wantsEffects || !ready ? null : segmentation.status === "loading" ? "loading" : !effectsAvailable ? "failed" : null;
+  const stageStatus: StageStatus =
+    ready && hasActiveEffect(myEffect) && faceEffects.status === "loading"
+      ? { kind: "loading", text: loadingCopy(myEffect) }
+      : !wantsEffects || !ready
+        ? null
+        : segmentation.status === "loading"
+          ? "loading"
+          : !effectsAvailable
+            ? "failed"
+            : null;
 
   return (
     <div className="flex flex-1 flex-col">
@@ -153,6 +171,14 @@ export function BoothExperience() {
         mirror={mirror}
         onToggleMirror={phase === "shoot" && editable ? () => setMirror((m) => !m) : undefined}
         extra={
+          <>
+          {phase === "shoot" && (
+          <EffectsButton
+            open={effectsOpen}
+            active={hasActiveEffect(myEffect)}
+            onClick={() => setEffectsOpen((o) => !o)}
+          />
+          )}
           <Link
             href="/room"
             className="hidden h-10 items-center gap-1.5 rounded-full bg-paper/70 px-4 text-sm font-medium text-cherry-deep ring-1 ring-ink/10 transition-colors hover:ring-cherry/30 sm:inline-flex"
@@ -160,6 +186,7 @@ export function BoothExperience() {
             <Heart className="size-4" aria-hidden />
             Invite your person
           </Link>
+          </>
         }
       />
 
@@ -182,7 +209,10 @@ export function BoothExperience() {
               <BoothStage
                 canvasRef={sceneRef}
                 videoRef={camera.videoRef}
-                labels={{ left: "You", right: "Placeholder · invite your person" }}
+                labels={{
+                  left: myEffect.items.length > 0 ? `You · ${describeItems(myEffect)}` : "You",
+                  right: "Placeholder · invite your person",
+                }}
                 layouts={room.layouts}
                 interactive={editable}
                 live={ready}
@@ -200,6 +230,19 @@ export function BoothExperience() {
                 }
               />
             </div>
+
+            {effectsOpen && (
+              <div className="mt-5 w-full">
+                <EffectsPanel
+                  value={myEffect}
+                  onChange={(effect) => dispatch({ type: "set-effect", slot: "left", effect })}
+                  status={faceEffects.status}
+                  reason={faceEffects.reason}
+                  disabled={!editable}
+                  onClose={() => setEffectsOpen(false)}
+                />
+              </div>
+            )}
 
             <div className="animate-rise mt-5 grid w-full gap-5 rounded-3xl bg-paper/70 p-5 shadow-soft ring-1 ring-ink/5 [animation-delay:180ms] sm:p-6 md:grid-cols-[1.4fr_1fr] md:gap-8">
               <OptionGroup icon={Images} title="Backdrop">

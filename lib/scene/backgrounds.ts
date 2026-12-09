@@ -1,4 +1,4 @@
-import { createCanvas, drawCover, get2d, mulberry32 } from "@/lib/canvas";
+import { createCanvas, drawCover, get2d, mulberry32 } from "../canvas.ts";
 
 /**
  * Shared booth backgrounds. Presets are painted procedurally (no image

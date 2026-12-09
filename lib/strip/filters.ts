@@ -1,4 +1,4 @@
-import { createCanvas, get2d, mulberry32 } from "@/lib/canvas";
+import { createCanvas, get2d, mulberry32 } from "../canvas.ts";
 
 /**
  * Photo filters are applied per-pixel rather than with `ctx.filter`, which is

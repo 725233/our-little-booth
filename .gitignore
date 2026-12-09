@@ -43,3 +43,6 @@ next-env.d.ts
 
 # MediaPipe WASM runtime (copied from node_modules by scripts/copy-mediapipe.mjs)
 /public/mediapipe/
+
+# Local visual test artifacts (Phase 4 simulated-webcam runs)
+/test-results/

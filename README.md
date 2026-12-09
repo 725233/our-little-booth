@@ -75,3 +75,41 @@ lib/rtc              RoomConnection (signalling + RTCPeerConnection), DataLink, 
 lib/room             room API (RPC), invite links, protocol, image codec
 supabase/migrations  tables, RLS, functions, Realtime policies
 ```
+
+## Phase 4A: live AR effects (strawberry)
+
+- An Effects button in the toolbar opens a picker with categories, thumbnails, a selected indicator and
+  "Remove all effects". Each person picks their own look. Their choice is synced in the shared room state, so both
+  people see each other's effect.
+- The flagship look is an original, fully procedural 3D strawberry hood:
+  - a lathe-turned body with painted albedo and bump maps;
+  - instanced seeds sitting in dimples;
+  - draped sepals and a stem that sways with head movement.
+  The face shows through a feathered window cut from the live face outline, so the person's real features and
+  expressions stay visible.
+- Face tracking uses MediaPipe Face Landmarker (`public/models/face_landmarker.task`, served from this app) in VIDEO
+  mode, one instance per video stream. Rendering uses Three.js: one shared WebGL renderer, orthographic, in frame pixels.
+- All processing happens in the browser. No video or face data is uploaded.
+- Where effects are applied: each device renders both people's looks on its own canvas. Effects are never baked into
+  the WebRTC video, which keeps the partner's video clean for background removal.
+  - Per frame, segmentation and tracking read the clean frame.
+  - The cutout is built from the clean frame, and the overlay is then drawn exactly once onto the frame and once onto
+    the cutout. A costume can extend past the person's silhouette without being cut away.
+- Photos: captured layers already contain the effect. The room creator composes the partner's own layer as-is, so
+  effects are never applied twice, and both strips stay identical.
+- Performance:
+  - Three.js and the tracker load lazily, only when an effect is chosen (the panel prefetches them).
+  - The overlay is re-rendered only when tracking produced a new pose.
+  - Tracking rate and render scale adapt to device cost, and phones use a lighter render path.
+  - A tracker is released after 20 s without use.
+- Robustness:
+  - One-Euro smoothing removes jitter while talking.
+  - On a brief tracking loss the last pose is held, then the effect fades out and fades back in when the face returns.
+  - If WebGL is unavailable or the GPU context is lost, effects turn off with a message, and your own selection is
+    cleared so your partner never sees a look your photos won't have.
+
+```
+lib/effects          catalog (looks + validation), face-pose (pose maths, smoothing), face-tracker (MediaPipe),
+                     character-renderer + models/strawberry (Three.js), face-effect-layer (per feed), effects-store
+components/booth     effects-panel (picker + toolbar button), effect-thumbnail
+```

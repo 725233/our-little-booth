@@ -1,4 +1,5 @@
 import type { BackgroundSelection } from "@/lib/scene/backgrounds";
+import { type EffectSelection, NO_EFFECT, normalizeEffect } from "../effects/catalog.ts";
 
 /**
  * State both participants must agree on. Every change is a serialisable
@@ -22,6 +23,8 @@ export interface SlotLayout {
 export interface RoomState {
   background: BackgroundSelection;
   layouts: Record<Slot, SlotLayout>;
+  /** Each participant's live AR effect. Each person only changes their own. */
+  effects: Record<Slot, EffectSelection>;
   /** Bumped on every change; on reconnect the higher revision wins. */
   rev: number;
 }
@@ -30,6 +33,7 @@ export type RoomAction =
   | { type: "set-background"; background: BackgroundSelection }
   | { type: "set-layout"; slot: Slot; layout: Partial<SlotLayout> }
   | { type: "reset-layout"; slot: Slot }
+  | { type: "set-effect"; slot: Slot; effect: EffectSelection }
   /** Local-only: adopt a full state received from the partner. */
   | { type: "replace"; state: RoomState };
 
@@ -44,9 +48,12 @@ export const DEFAULT_LAYOUTS: Record<Slot, SlotLayout> = {
   right: { x: -0.03, y: 0.02, scale: 1, mirror: true },
 };
 
+export const DEFAULT_EFFECTS: Record<Slot, EffectSelection> = { left: NO_EFFECT, right: NO_EFFECT };
+
 export const INITIAL_ROOM_STATE: RoomState = {
   background: { kind: "preset", id: "pink" },
   layouts: DEFAULT_LAYOUTS,
+  effects: DEFAULT_EFFECTS,
   rev: 0,
 };
 
@@ -82,7 +89,28 @@ export function roomReducer(state: RoomState, action: RoomAction): RoomState {
         layouts: { ...state.layouts, [action.slot]: { ...DEFAULT_LAYOUTS[action.slot], mirror: state.layouts[action.slot].mirror } },
         rev: state.rev + 1,
       };
+    case "set-effect":
+      return {
+        ...state,
+        effects: { ...state.effects, [action.slot]: normalizeEffect(action.effect) },
+        rev: state.rev + 1,
+      };
+    default:
+      // An action from a newer version of the app: ignore it, never crash.
+      return state;
   }
+}
+
+/**
+ * Make a room state received from the partner safe to adopt. A booth running
+ * an older version sends no `effects`; unknown effects become "none".
+ */
+export function normalizeRoomState(state: RoomState): RoomState {
+  const effects = (state as Partial<RoomState>).effects;
+  return {
+    ...state,
+    effects: { left: normalizeEffect(effects?.left), right: normalizeEffect(effects?.right) },
+  };
 }
 
 /** Transport for room actions. Phase 2 implements this over the network. */

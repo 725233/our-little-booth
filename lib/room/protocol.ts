@@ -34,7 +34,14 @@ export type PeerMessage =
 
 export type BlobMeta =
   /** A participant's own full-quality layer for shot `index`. */
-  | { kind: "layer"; sessionId: string; index: number; cutout: boolean }
+  | {
+      kind: "layer";
+      sessionId: string;
+      index: number;
+      cutout: boolean;
+      /** Where the camera image sits in the layer image (AR headroom); validated on receipt. */
+      content?: { x: number; y: number; width: number; height: number };
+    }
   /** The canonical composited photo for shot `index`. */
   | { kind: "shot"; sessionId: string; index: number }
   /** A custom background the sender consented to share. */

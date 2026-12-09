@@ -29,7 +29,7 @@ function Slider({
         value={value}
         disabled={disabled}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="h-1.5 w-full cursor-pointer accent-cherry disabled:cursor-not-allowed disabled:opacity-40"
+        className="h-1.5 w-full cursor-pointer accent-cherry disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-8"
       />
     </label>
   );
@@ -64,7 +64,7 @@ export function PositionControls({
               type="button"
               aria-pressed={slot === s}
               onClick={() => onSlotChange(s)}
-              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors pointer-coarse:py-2.5 ${
                 slot === s ? "bg-paper text-ink shadow-soft" : "text-ink-soft hover:text-ink"
               }`}
             >
@@ -76,7 +76,7 @@ export function PositionControls({
           type="button"
           onClick={onReset}
           disabled={disabled}
-          className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:text-cherry disabled:opacity-40"
+          className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:text-cherry disabled:opacity-40 pointer-coarse:px-3 pointer-coarse:py-2.5"
         >
           <RotateCcw className="size-3.5" aria-hidden />
           Reset

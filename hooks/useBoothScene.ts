@@ -2,10 +2,14 @@
 
 import { type RefObject, useCallback, useEffect, useEffectEvent, useRef } from "react";
 import { createCanvas, get2d } from "@/lib/canvas";
+import type { EffectSelection } from "@/lib/effects/catalog";
+import { effectsDiagnostics } from "@/lib/effects/diagnostics";
+import type { EffectsRuntime } from "@/lib/effects/runtime";
 import type { Slot, SlotLayout } from "@/lib/room/room-state";
 import { type BackgroundSelection, backgroundKey } from "@/lib/scene/backgrounds";
 import {
   type CapturedLayer,
+  captureParticipant,
   composeScene,
   resolveBackground,
   SCENE_HEIGHT,
@@ -13,6 +17,7 @@ import {
 } from "@/lib/scene/compositor";
 import type { ParticipantFeed, ParticipantLayer } from "@/lib/scene/feeds";
 import { PlaceholderFeed, type PlaceholderText } from "@/lib/scene/placeholder-feed";
+import { initialQualityLevel, QualityGovernor } from "@/lib/scene/quality";
 import type { PersonSegmenter } from "@/lib/segmentation/person-segmenter";
 
 const FADE_MS = 380;
@@ -34,15 +39,13 @@ export interface SceneInputs {
   segmenter: PersonSegmenter | null;
   customBackgrounds: ReadonlyMap<string, HTMLCanvasElement>;
   sources: Record<Slot, SlotSource>;
+  /** Each participant's AR effect (applied to their live video only). */
+  effects?: Record<Slot, EffectSelection>;
+  /** Loaded effect engines, or null while loading / unavailable. */
+  effectsRuntime?: EffectsRuntime | null;
 }
 
 const DEFAULT_TEXT: PlaceholderText = { title: "your person", subtitle: "placeholder" };
-
-function copyCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
-  const copy = createCanvas(source.width, source.height);
-  get2d(copy).drawImage(source, 0, 0);
-  return copy;
-}
 
 /**
  * Drives the live booth canvas with requestAnimationFrame while `active`.
@@ -64,7 +67,11 @@ export function useBoothScene({
 }) {
   const readInputs = useEffectEvent(() => inputs);
   /** The layers drawn in the most recent frame, for capture. */
-  const lastFrame = useRef<{ layers: Record<Slot, ParticipantLayer | null>; withBackground: boolean } | null>(null);
+  const lastFrame = useRef<{
+    layers: Record<Slot, ParticipantLayer | null>;
+    background: HTMLCanvasElement | null;
+    layouts: Record<Slot, SlotLayout>;
+  } | null>(null);
 
   useEffect(() => {
     if (!active) return;
@@ -90,8 +97,12 @@ export function useBoothScene({
       if (!stopped) SLOTS.forEach((slot) => placeholders[slot].repaint());
     });
 
+    const governor = new QualityGovernor(initialQualityLevel());
+
     const render = (now: number) => {
-      const { background, layouts, segmenter, customBackgrounds, sources } = readInputs();
+      const started = performance.now();
+      const quality = governor.level;
+      const { background, layouts, segmenter, customBackgrounds, sources, effects, effectsRuntime = null } = readInputs();
       const bg = resolveBackground(background, customBackgrounds);
       const layers = {} as Record<Slot, ParticipantLayer | null>;
 
@@ -100,7 +111,13 @@ export function useBoothScene({
         let layer: ParticipantLayer | null = null;
         if (!source.force) {
           // Only pay for segmentation when there's a background to put people on.
-          feeds[slot].update({ segmenter: bg ? segmenter : null, mirror: layouts[slot].mirror });
+          feeds[slot].update({
+            segmenter: bg ? segmenter : null,
+            mirror: layouts[slot].mirror,
+            effect: effects?.[slot] ?? null,
+            effects: effectsRuntime,
+            quality,
+          });
           layer = feeds[slot].layer();
         }
         if (!layer && source.placeholder) {
@@ -110,7 +127,7 @@ export function useBoothScene({
         }
         layers[slot] = layer;
       }
-      lastFrame.current = { layers, withBackground: bg !== null };
+      lastFrame.current = { layers, background: bg, layouts };
 
       const key = backgroundKey(background);
       if (lastKey !== null && key !== lastKey) {
@@ -133,6 +150,8 @@ export function useBoothScene({
         ctx.globalAlpha = 1;
       }
 
+      governor.sample(performance.now() - started, now);
+      if (process.env.NODE_ENV !== "production") effectsDiagnostics.scene = governor.stats;
       raf = requestAnimationFrame(render);
     };
     raf = requestAnimationFrame(render);
@@ -152,15 +171,31 @@ export function useBoothScene({
   /**
    * Freeze one participant's current layer at full quality (cut-out when a
    * background is in use, otherwise the opaque frame). Returns an independent
-   * copy, safe to keep or send.
+   * copy, safe to keep or send; null for an empty slot or a placeholder.
    */
   const captureLayer = useCallback((slot: Slot): CapturedLayer | null => {
     const frame = lastFrame.current;
-    const layer = frame?.layers[slot];
-    if (!frame || !layer) return null;
-    if (frame.withBackground && layer.cutout) return { canvas: copyCanvas(layer.cutout), cutout: true };
-    return { canvas: copyCanvas(layer.frame), cutout: false };
+    return frame ? captureParticipant(frame.layers[slot], frame.background !== null) : null;
   }, []);
 
-  return { captureLayer };
+  /**
+   * The photo as seen live, minus placeholders: an absent partner leaves
+   * their side of the background empty instead of an "invite" graphic.
+   */
+  const captureShot = useCallback((): HTMLCanvasElement | null => {
+    const frame = lastFrame.current;
+    if (!frame) return null;
+    const shot = createCanvas(SCENE_WIDTH, SCENE_HEIGHT);
+    composeScene(
+      get2d(shot),
+      frame.background,
+      SLOTS.map((slot) => {
+        const layer = frame.layers[slot];
+        return { slot, layout: frame.layouts[slot], layer: layer?.placeholder ? null : layer };
+      }),
+    );
+    return shot;
+  }, []);
+
+  return { captureLayer, captureShot };
 }

@@ -1,9 +1,9 @@
 "use client";
 
-import { Check, Copy, Heart, RefreshCw } from "lucide-react";
+import { Armchair, Check, Copy, Heart, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { rotateInvite, ROOM_ERROR_COPY, toRoomError } from "@/lib/room/api";
+import { releaseGuestSeat, rotateInvite, ROOM_ERROR_COPY, toRoomError } from "@/lib/room/api";
 import { inviteUrl, recallInvite, rememberInvite } from "@/lib/room/invite";
 
 async function copyText(text: string): Promise<boolean> {
@@ -33,6 +33,7 @@ export function InviteCard({ roomId }: { roomId: string }) {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [seatNote, setSeatNote] = useState<string | null>(null);
   const link = token && typeof window !== "undefined" ? inviteUrl(window.location.origin, roomId, token) : null;
 
   async function handleCopy() {
@@ -49,6 +50,20 @@ export function InviteCard({ roomId }: { roomId: string }) {
       const fresh = await rotateInvite(roomId);
       rememberInvite(roomId, fresh.inviteToken);
       setToken(fresh.inviteToken);
+    } catch (e) {
+      setError(ROOM_ERROR_COPY[toRoomError(e).code].body);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleFreeSeat() {
+    setBusy(true);
+    setError(null);
+    setSeatNote(null);
+    try {
+      const freed = await releaseGuestSeat(roomId);
+      setSeatNote(freed ? "Seat freed. Ask them to tap the link again." : "The second seat is already free.");
     } catch (e) {
       setError(ROOM_ERROR_COPY[toRoomError(e).code].body);
     } finally {
@@ -102,6 +117,23 @@ export function InviteCard({ roomId }: { roomId: string }) {
           {link ? "Make a new link (the old one stops working)" : "Create a fresh link"}
         </button>
       </div>
+      <div className="mt-2 flex items-center gap-3">
+        <button
+          type="button"
+          onClick={handleFreeSeat}
+          disabled={busy}
+          title="Use this if your person sees “This booth is already full”"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-soft transition-colors hover:text-cherry disabled:opacity-50"
+        >
+          <Armchair className="size-3.5" aria-hidden />
+          They see &ldquo;booth full&rdquo;? Free the second seat
+        </button>
+      </div>
+      {seatNote && (
+        <p className="mt-2 text-xs text-ink-soft" role="status">
+          {seatNote}
+        </p>
+      )}
       {error && (
         <p className="mt-2 text-xs text-cherry-deep" role="alert">
           {error}

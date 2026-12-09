@@ -1,5 +1,6 @@
 import { createBrowserClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { type AnonymousSession, createAnonymousSessionEnsurer } from "./anonymous-session";
 
 /**
  * Browser Supabase client. Uses only the public URL and publishable key;
@@ -22,28 +23,18 @@ export function getSupabase(): SupabaseClient {
   return client;
 }
 
+let ensureSession: (() => Promise<AnonymousSession>) | null = null;
+
 /**
  * Make sure this browser has an (anonymous) Supabase session. The session is
  * remembered, so returning to a room on the same device keeps your seat.
+ * Concurrent calls share a single sign-in (never two identities).
  */
-export async function ensureAnonymousSession(): Promise<{ userId: string; accessToken: string }> {
+export function ensureAnonymousSession(): Promise<AnonymousSession> {
   const supabase = getSupabase();
-  const { data } = await supabase.auth.getSession();
-  let session = data.session;
-  if (!session) {
-    const { data: signedIn, error } = await supabase.auth.signInAnonymously();
-    if (error || !signedIn.session) {
-      throw new Error(
-        error?.message?.toLowerCase().includes("anonymous")
-          ? "anonymous_disabled"
-          : (error?.message ?? "auth_failed"),
-      );
-    }
-    session = signedIn.session;
-  }
   // Private Realtime channels authorise with the user's JWT.
-  await supabase.realtime.setAuth();
-  return { userId: session.user.id, accessToken: session.access_token };
+  ensureSession ??= createAnonymousSessionEnsurer(supabase.auth, () => supabase.realtime.setAuth());
+  return ensureSession();
 }
 
 export async function getAccessToken(): Promise<string | null> {

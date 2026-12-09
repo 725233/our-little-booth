@@ -16,8 +16,13 @@ Copy `.env.example` to `.env.local` (it is ignored by Git) and fill in:
 
 ## 2. Apply the migration
 
-Either paste `supabase/migrations/20261209120000_private_rooms.sql` into **SQL Editor → New query → Run**, or with the
-Supabase CLI:
+Run each file in `supabase/migrations/` **in order** in **SQL Editor → New query → Run**:
+
+1. `20261209120000_private_rooms.sql` — rooms, memberships, RLS, Realtime policies
+2. `20261210120000_guest_seat_recovery.sql` — heartbeat, abandoned-seat recovery, creator "free the seat"
+   (fixes the invited partner seeing "This booth is already full")
+
+Or with the Supabase CLI:
 
 ```bash
 npx supabase link --project-ref <ref>

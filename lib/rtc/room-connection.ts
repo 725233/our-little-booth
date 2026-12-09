@@ -4,6 +4,7 @@ import type { Slot } from "@/lib/room/room-state";
 import { ClockSync } from "./clock";
 import { DataLink } from "./data-link";
 import type { IceConfig } from "./ice";
+import { pickSeatedPeer } from "./peer-selection";
 import { joinPrivateChannel } from "./realtime-join";
 
 /**
@@ -68,6 +69,8 @@ interface SignalPayload {
 type LocalPresence = Pick<PeerPresence, "ready" | "camera" | "mic">;
 
 const MAX_ICE_RESTARTS = 3;
+/** How often current seat holders are re-read from the database. */
+const MEMBERS_REFRESH_MS = 15_000;
 const DISCONNECT_GRACE_MS = 3500;
 
 /**
@@ -98,6 +101,11 @@ export class RoomConnection {
   private blobListeners = new Set<(meta: BlobMeta, blob: Blob) => void>();
 
   private generation = 0;
+  /** User ids currently holding a seat (from room_members, RLS-protected). */
+  private members: Set<string> | null = null;
+  private membersFetchedAt = 0;
+  private membersRefresh: Promise<void> | null = null;
+  private membersTimer: ReturnType<typeof setInterval> | null = null;
   private channel: RealtimeChannel | null = null;
   private channelReady = false;
   private channelError: string | null = null;
@@ -187,7 +195,11 @@ export class RoomConnection {
       },
       setup: (channel) => {
         channel.on("broadcast", { event: "signal" }, ({ payload }) => this.onSignal(payload as SignalPayload));
-        channel.on("broadcast", { event: "msg" }, ({ payload }) => this.receiveMessage(payload as PeerMessage));
+        channel.on("broadcast", { event: "msg" }, ({ payload }) => {
+          const { from, message } = (payload ?? {}) as { from?: string; message?: PeerMessage };
+          // Realtime fallback: accept only from the paired, seated partner.
+          if (from && from === this.peerSessionId) this.receiveMessage(message as PeerMessage);
+        });
         channel.on("presence", { event: "sync" }, () => this.onPresenceSync());
       },
       isCancelled: () => gen !== this.generation,
@@ -221,10 +233,62 @@ export class RoomConnection {
     this.channelError = null;
     void result.channel.track(this.presencePayload());
     this.update();
+    void this.refreshMembers();
+    this.membersTimer = setInterval(() => void this.refreshMembers(), MEMBERS_REFRESH_MS);
+  }
+
+  // ---------------------------------------------------- seat verification
+
+  /**
+   * Re-read who holds a seat. A guest whose seat was released (abandoned and
+   * reclaimed, or freed by the creator) may still have a Realtime channel
+   * open (Realtime authorises at join time), so peers are only accepted, and
+   * kept, while they hold a seat.
+   */
+  private refreshMembers(): Promise<void> {
+    this.membersRefresh ??= (async () => {
+      const gen = this.generation;
+      try {
+        const { data, error } = await this.opts.supabase
+          .from("room_members")
+          .select("user_id")
+          .eq("room_id", this.opts.roomId);
+        if (error || gen !== this.generation) return;
+        this.members = new Set((data ?? []).map((row: { user_id: string }) => row.user_id));
+        this.membersFetchedAt = Date.now();
+        this.onPresenceSync();
+      } catch {
+        /* offline: keep the last known seats */
+      }
+    })().finally(() => {
+      this.membersRefresh = null;
+    });
+    return this.membersRefresh;
+  }
+
+  private holdsSeat(userId: string): boolean {
+    if (userId === this.opts.userId) return true;
+    if (!this.members) return false;
+    if (!this.members.has(userId) && Date.now() - this.membersFetchedAt > 2_000) {
+      // Someone new (e.g. the partner just joined): check again soon.
+      void this.refreshMembers();
+    }
+    return this.members.has(userId);
+  }
+
+  /** The presence entry for a session, if that session's user holds a seat. */
+  private seatedPresence(sessionId: string): PeerPresence | null {
+    if (!this.channel) return null;
+    const entry = Object.values(this.channel.presenceState<PeerPresence>())
+      .flat()
+      .find((p) => p.sessionId === sessionId);
+    return entry && entry.userId !== this.opts.userId && this.holdsSeat(entry.userId) ? entry : null;
   }
 
   destroy(): void {
     this.generation += 1;
+    if (this.membersTimer) clearInterval(this.membersTimer);
+    this.membersTimer = null;
     this.closePeer();
     const channel = this.channel;
     this.channel = null;
@@ -280,10 +344,7 @@ export class RoomConnection {
     const channel = this.channel;
     if (!channel) return;
     const all = Object.values(channel.presenceState<PeerPresence>()).flat();
-    const peer =
-      all
-        .filter((p) => p.userId !== this.opts.userId && p.sessionId)
-        .sort((a, b) => b.onlineAt - a.onlineAt)[0] ?? null;
+    const peer = pickSeatedPeer(all, this.opts.userId, (userId) => this.holdsSeat(userId));
 
     if (!peer) {
       if (this.peerSessionId) this.closePeer();
@@ -402,6 +463,8 @@ export class RoomConnection {
   }
 
   private async handleSignal({ from, description, candidate, reset }: SignalPayload): Promise<void> {
+    // Only pair with a session whose user currently holds a seat.
+    if (from !== this.peerSessionId && !this.seatedPresence(from)) return;
     if (reset || from !== this.peerSessionId) {
       // A (re)started partner session we haven't paired with yet.
       this.closePeer();
@@ -509,7 +572,7 @@ export class RoomConnection {
   send(message: PeerMessage): void {
     if (this.link?.send(message)) return;
     if (this.channel && this.channelReady) {
-      void this.channel.send({ type: "broadcast", event: "msg", payload: message });
+      void this.channel.send({ type: "broadcast", event: "msg", payload: { from: this.sessionId, message } });
     }
   }
 

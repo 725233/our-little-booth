@@ -53,7 +53,7 @@ export const ROOM_ERROR_COPY: Record<RoomErrorCode, { title: string; body: strin
   },
   room_full: {
     title: "This booth is already full",
-    body: "A booth is just for two. If you're one of them, open the link on the device you used before.",
+    body: "Someone is in the second seat right now. If that was you on another device or app, close it there and try again in a minute or two — or ask your person to free the seat from their booth.",
   },
   rate_limited: {
     title: "Too many booths at once",
@@ -133,3 +133,20 @@ export async function leaveRoom(roomId: string): Promise<void> {
   const { error } = await getSupabase().rpc("leave_room", { p_room_id: roomId });
   if (error) throw toRoomError(error);
 }
+
+/** Heartbeat while in the booth. Resolves false if this seat was released. */
+export async function touchRoom(roomId: string): Promise<boolean> {
+  const { data, error } = await getSupabase().rpc("touch_room", { p_room_id: roomId });
+  if (error) throw toRoomError(error);
+  return data === true;
+}
+
+/** Creator only: free the second seat (e.g. it was taken by another device). */
+export async function releaseGuestSeat(roomId: string): Promise<boolean> {
+  const { data, error } = await getSupabase().rpc("release_guest_seat", { p_room_id: roomId });
+  if (error) throw toRoomError(error);
+  return data === true;
+}
+
+/** How long a silent guest keeps their seat (mirrors the SQL migration). */
+export const GUEST_SEAT_GRACE_SECONDS = 90;
